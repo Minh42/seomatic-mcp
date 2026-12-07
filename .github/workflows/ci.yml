@@ -32,3 +32,5 @@ jobs:
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
             | node index.mjs | tee out.jsonl
           grep -q '"check_sitemap"' out.jsonl
+          grep -q '"check_structured_data"' out.jsonl
+          grep -q '"check_llms_txt"' out.jsonl

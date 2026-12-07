@@ -30,11 +30,11 @@ test('ping, unknown method, notifications, invalid request', async () => {
   assert.equal((await s.onMessage({ id: 3 , method: 'ping'})).error.code, -32600);
 });
 
-test('without a key, only audit_page is listed and remote names are refused', async () => {
+test('without a key, only the local tools are listed and remote names are refused', async () => {
   let fetched = 0;
   const s = createServer({ env: {}, fetchImpl: async () => (fetched++, json(200, {})) });
   const r = await call(s, 'tools/list');
-  assert.deepEqual(r.result.tools.map(t => t.name), ['audit_page', 'check_indexability', 'check_crawler_access', 'check_sitemap']);
+  assert.deepEqual(r.result.tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt']);
   assert.equal(fetched, 0);
   const c = await call(s, 'tools/call', { name: 'gsc_query', arguments: {} });
   assert.equal(c.error.code, -32602);
@@ -49,12 +49,13 @@ test('with a key, REST tools are mapped with readOnlyHint from acts', async () =
         { name: 'gsc_query', description: 'Search Console', input_schema: { properties: { site: { type: 'string' } } }, acts: false },
         { name: 'publish_fix', description: 'Publishes', input_schema: null, acts: true },
         { name: 'audit_page', description: 'shadow', acts: false },
+        { name: 'check_page', description: 'shadow', acts: false },
       ],
     });
   };
   const s = createServer({ env: { SEOMATIC_API_KEY: 'smk_live_x' }, fetchImpl });
   const tools = (await call(s, 'tools/list')).result.tools;
-  assert.deepEqual(tools.map(t => t.name), ['audit_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'gsc_query', 'publish_fix']);
+  assert.deepEqual(tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'gsc_query', 'publish_fix']);
   const gsc = tools.find(t => t.name === 'gsc_query');
   const pub = tools.find(t => t.name === 'publish_fix');
   assert.equal(gsc.inputSchema.type, 'object');
@@ -66,7 +67,7 @@ test('with a key, REST tools are mapped with readOnlyHint from acts', async () =
   assert.equal(seen[0].init.redirect, 'error');
 });
 
-test('a failing tool list still offers audit_page and logs to stderr only', async () => {
+test('a failing tool list still offers the local tools and logs to stderr only', async () => {
   const logs = [];
   const s = createServer({
     env: { SEOMATIC_API_KEY: 'bad' },
@@ -74,7 +75,7 @@ test('a failing tool list still offers audit_page and logs to stderr only', asyn
     log: l => logs.push(l),
   });
   const tools = (await call(s, 'tools/list')).result.tools;
-  assert.deepEqual(tools.map(t => t.name), ['audit_page', 'check_indexability', 'check_crawler_access', 'check_sitemap']);
+  assert.deepEqual(tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt']);
   assert.match(logs[0], /Invalid API key/);
 });
 
@@ -151,7 +152,7 @@ test('an unknown tool with a key is refused before any POST', async () => {
 
 test('arguments must be an object', async () => {
   const s = createServer({ env: {} });
-  const r = await call(s, 'tools/call', { name: 'audit_page', arguments: [1] });
+  const r = await call(s, 'tools/call', { name: 'check_page', arguments: [1] });
   assert.equal(r.error.code, -32602);
 });
 
@@ -167,7 +168,7 @@ test('normalizeUrl and apiBase', () => {
   assert.throws(() => apiBase({ SEOMATIC_API_URL: 'http://evil.example/api/v1' }), /https/);
 });
 
-test('audit_page fetches the five probes and scores them', async () => {
+test('check_page fetches the five probes and scores them', async () => {
   const urls = [];
   const html =
     '<html><head><title>Hi</title><meta name="description" content="A page"><link rel="canonical" href="https://a.com/">' +
@@ -180,7 +181,7 @@ test('audit_page fetches the five probes and scores them', async () => {
     return new Response(html);
   };
   const s = createServer({ env: {}, fetchImpl });
-  const r = await call(s, 'tools/call', { name: 'audit_page', arguments: { url: 'a.com' } });
+  const r = await call(s, 'tools/call', { name: 'check_page', arguments: { url: 'a.com' } });
   const rep = r.result.structuredContent;
   assert.equal(urls.length, 5);
   assert.ok(urls.includes('https://a.com/.well-known/security.txt'));
@@ -191,16 +192,16 @@ test('audit_page fetches the five probes and scores them', async () => {
   assert.deepEqual(Object.keys(AUDIT_TOOL.outputSchema.properties).sort(), Object.keys(rep).sort());
 });
 
-test('audit_page reports an unreachable page without throwing', async () => {
+test('check_page reports an unreachable page without throwing', async () => {
   const s = createServer({ env: {}, fetchImpl: async () => { throw new Error('ENOTFOUND'); } });
-  const r = await call(s, 'tools/call', { name: 'audit_page', arguments: { url: 'https://nope.invalid' } });
+  const r = await call(s, 'tools/call', { name: 'check_page', arguments: { url: 'https://nope.invalid' } });
   assert.equal(r.result.structuredContent.checks[0].ok, false);
   assert.match(r.result.content[0].text, /could not be fetched/);
 });
 
-test('audit_page refuses a non-http URL as a tool error', async () => {
+test('check_page refuses a non-http URL as a tool error', async () => {
   const s = createServer({ env: {} });
-  const r = await call(s, 'tools/call', { name: 'audit_page', arguments: { url: 'javascript:alert(1)' } });
+  const r = await call(s, 'tools/call', { name: 'check_page', arguments: { url: 'javascript:alert(1)' } });
   assert.equal(r.result.isError, true);
 });
 
@@ -221,18 +222,37 @@ test('stdio: initialize, tools/list, a batch and a parse error over a real proce
   assert.equal(byId[1].result.serverInfo.name, 'seomatic');
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(byId[1].result.serverInfo.version, pkg.version);
-  assert.deepEqual(byId[2].result.tools.map(t => t.name), ['audit_page', 'check_indexability', 'check_crawler_access', 'check_sitemap']);
+  assert.deepEqual(byId[2].result.tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt']);
   assert.equal(byId[null].error.code, -32700);
   const batch = lines.find(Array.isArray);
   assert.deepEqual(batch.map(b => b.id).sort(), [3, 4]);
 });
 
-test('audit_page counts a 200 with no body (sitemap, llms.txt) as reachable', async () => {
+test('check_page counts a 200 with no body (sitemap, llms.txt) as reachable', async () => {
   const fetchImpl = async url =>
     url.endsWith('/') ? new Response('<title>x</title>') : new Response(null, { status: 200 });
   const s = createServer({ env: {}, fetchImpl });
-  const r = await call(s, 'tools/call', { name: 'audit_page', arguments: { url: 'https://a.com/' } });
+  const r = await call(s, 'tools/call', { name: 'check_page', arguments: { url: 'https://a.com/' } });
   const byId = Object.fromEntries(r.result.structuredContent.checks.map(c => [c.id, c]));
   assert.equal(byId.sitemap.ok, true);
   assert.equal(byId.llms_txt.ok, true);
+});
+
+test('audit_page, the old name of check_page, still runs it but is not listed', async () => {
+  const fetchImpl = async url => (url.endsWith('/') ? new Response('<title>x</title>') : new Response('nf', { status: 404 }));
+  const s = createServer({ env: {}, fetchImpl });
+  const r = await call(s, 'tools/call', { name: 'audit_page', arguments: { url: 'https://a.com/' } });
+  assert.equal(r.result.structuredContent.url, 'https://a.com/');
+  assert.equal(r.result.structuredContent.checks.find(c => c.id === 'title').ok, true);
+  const names = (await call(s, 'tools/list')).result.tools.map(t => t.name);
+  assert.ok(!names.includes('audit_page'));
+  const bad = await call(s, 'tools/call', { name: 'nope', arguments: {} });
+  assert.ok(!bad.error.message.includes('audit_page'));
+});
+
+test('no local tool description points at the SEOmatic account tools', async () => {
+  const s = createServer({ env: {} });
+  for (const t of (await call(s, 'tools/list')).result.tools) {
+    assert.doesNotMatch(t.description, /SEOMATIC_API_KEY|SEOmatic tools/, t.name);
+  }
 });

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRobots, robotsVerdict, parseSitemap, metaRobots, hasNoindex, xRobotsNoindex } from '../lib/parse.mjs';
 import { createServer } from '../lib/server.mjs';
+import { jsonLdBlocks, schemaItems, missingFields, parseLlmsTxt } from '../lib/local-tools.mjs';
 
 const call = (server, name, args) =>
   server.onMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
@@ -255,4 +256,118 @@ test('check_sitemap survives a malformed Sitemap: line', async () => {
   assert.equal(r.isError, undefined);
   assert.ok(seen.some(s => s.url === 'https://x.com/rel.xml'));
   assert.equal(r.structuredContent.url_count, 1);
+});
+
+test('check_sitemap indexability: true runs the full indexability check on each sampled URL, robots.txt once', async () => {
+  const { fetchImpl, seen } = site({
+    'https://x.com/robots.txt': [200, 'User-agent: Googlebot\nDisallow: /private\nSitemap: https://x.com/s.xml'],
+    'https://x.com/s.xml': [
+      200,
+      '<urlset><url><loc>https://x.com/ok</loc></url><url><loc>https://x.com/noindex</loc></url><url><loc>https://x.com/private/p</loc></url><url><loc>https://x.com/moved</loc></url></urlset>',
+    ],
+    'https://x.com/ok': [200, '<title>ok</title>', html],
+    'https://x.com/noindex': [200, '<meta name="robots" content="noindex">', html],
+    'https://x.com/private/p': [200, '<title>p</title>', html],
+    'https://x.com/moved': [301, '', { location: '/ok' }],
+  });
+  const r = (await call(createServer({ fetchImpl }), 'check_sitemap', { url: 'x.com', sample: 4, indexability: true })).result;
+  const sc = r.structuredContent;
+  assert.deepEqual(
+    sc.sample.map(s => [s.url, s.ok, s.indexable]),
+    [
+      ['https://x.com/ok', true, true],
+      ['https://x.com/noindex', false, false],
+      ['https://x.com/private/p', false, false],
+      ['https://x.com/moved', false, true],
+    ]
+  );
+  assert.equal(sc.sample[3].status, 301);
+  assert.equal(sc.sample[3].final_url, 'https://x.com/ok');
+  assert.ok(sc.problems.includes('https://x.com/moved redirects (301) to https://x.com/ok; list the final URL instead.'));
+  assert.match(sc.sample[1].blockers[0], /noindex/);
+  assert.match(sc.sample[2].blockers[0], /robots\.txt blocks Googlebot/);
+  assert.equal(sc.problems.filter(p => /not indexable/.test(p)).length, 2);
+  // one robots.txt fetch to find the sitemap, one shared by the four indexability checks
+  assert.equal(seen.filter(s => s.url === 'https://x.com/robots.txt').length, 2);
+  assert.match(r.content[0].text, /Sample: 1\/4 indexable/);
+
+  const bad = (await call(createServer({ fetchImpl }), 'check_sitemap', { url: 'x.com', indexability: 'yes' })).result;
+  assert.equal(bad.isError, true);
+});
+
+test('structured data helpers: blocks, @graph, needed fields, one-of fields', () => {
+  const page =
+    '<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","name":"A","url":"https://a.com"},' +
+    '{"@type":["Product"],"name":"P"}]}</script><script type=application/ld+json>[{"@type":"Thing"}]</script><script>x</script>';
+  const blocks = jsonLdBlocks(page);
+  assert.equal(blocks.length, 2);
+  const items = schemaItems(JSON.parse(blocks[0]));
+  assert.deepEqual(items.map(missingFields), [
+    { types: ['Organization'], checked: true, missing: ['logo'] },
+    { types: ['Product'], checked: true, missing: ['offers or review or aggregateRating'] },
+  ]);
+  assert.deepEqual(missingFields(schemaItems(JSON.parse(blocks[1]))[0]), { types: ['Thing'], checked: false, missing: [] });
+});
+
+test('check_structured_data reports invalid JSON, missing fields and pages with none', async () => {
+  const { fetchImpl } = site({
+    'https://x.com/a': [
+      200,
+      '<script type="application/ld+json">{"@type":"Article","headline":"H","author":{"@type":"Person","name":"N"},"datePublished":"2026-01-01"}</script>' +
+        '<script type="application/ld+json">{"@type": "FAQPage",}</script>',
+      html,
+    ],
+    'https://x.com/none': [200, '<p>hi</p>', html],
+  });
+  const s = createServer({ fetchImpl });
+  const r = (await call(s, 'check_structured_data', { url: 'https://x.com/a' })).result;
+  const sc = r.structuredContent;
+  assert.equal(sc.blocks, 2);
+  assert.equal(sc.invalid_blocks, 1);
+  assert.deepEqual(sc.items, [{ types: ['Article'], checked: true, missing: ['image'] }]);
+  assert.ok(sc.problems.some(p => /block 2 is not valid JSON/.test(p)));
+  assert.ok(sc.problems.some(p => /Article is missing image/.test(p)));
+  assert.match(r.content[0].text, /Article: missing image/);
+  const none = (await call(s, 'check_structured_data', { url: 'https://x.com/none' })).result.structuredContent;
+  assert.deepEqual(none.problems, ['No JSON-LD found in the HTML the server sends.']);
+  const gone = (await call(s, 'check_structured_data', { url: 'https://x.com/gone' })).result.structuredContent;
+  assert.equal(gone.status, 404);
+  assert.match(gone.problems[0], /HTTP 404/);
+  assert.equal((await call(s, 'check_structured_data', { url: 'ftp://x' })).result.isError, true);
+});
+
+test('llms.txt parser: H1, summary, sections, links', () => {
+  const p = parseLlmsTxt('\uFEFF# Site\n\n> What it is\n\n## Docs\n- [A](https://x.com/a): note\n- [B](/b)\n## Optional\n');
+  assert.deepEqual(p, { title: 'Site', summary: 'What it is', sections: ['Docs', 'Optional'], links: ['https://x.com/a', '/b'], h1Count: 1 });
+  assert.equal(parseLlmsTxt('Hello\n# Late').title, null);
+});
+
+test('check_llms_txt validates the format, samples links and spots an HTML catch-all', async () => {
+  const { fetchImpl } = site({
+    'https://x.com/llms.txt': [200, '# X\n> Sums\n## Docs\n- [A](https://x.com/a)\n- [B](/b)', { 'content-type': 'text/plain' }],
+    'https://x.com/a': [200, 'ok'],
+    'https://x.com/b': [301, '', { location: '/b/' }],
+    'https://x.com/llms-full.txt': [200, 'all'],
+  });
+  const r = (await call(createServer({ fetchImpl }), 'check_llms_txt', { url: 'https://x.com/pricing' })).result;
+  const sc = r.structuredContent;
+  assert.equal(sc.llms_url, 'https://x.com/llms.txt');
+  assert.equal(sc.title, 'X');
+  assert.equal(sc.summary, 'Sums');
+  assert.equal(sc.link_count, 2);
+  assert.equal(sc.full_status, 200);
+  assert.deepEqual(sc.sample.map(s => [s.url, s.ok]), [['https://x.com/a', true], ['https://x.com/b', false]]);
+  assert.deepEqual(sc.problems, ['https://x.com/b redirects (301); link the final URL.']);
+
+  const spa = site({ 'https://y.com/llms.txt': [200, '<!doctype html><title>app</title>', html] });
+  const y = (await call(createServer({ fetchImpl: spa.fetchImpl }), 'check_llms_txt', { url: 'y.com' })).result.structuredContent;
+  assert.match(y.problems[0], /HTML page/);
+  assert.equal(y.link_count, 0);
+
+  const bare = site({ 'https://z.com/llms.txt': [200, 'just text', { 'content-type': 'text/plain' }] });
+  const z = (await call(createServer({ fetchImpl: bare.fetchImpl }), 'check_llms_txt', { url: 'z.com', sample: 0 })).result.structuredContent;
+  assert.equal(z.problems.length, 4);
+  const none = (await call(createServer({ fetchImpl: site({}).fetchImpl }), 'check_llms_txt', { url: 'n.com' })).result.structuredContent;
+  assert.equal(none.status, 404);
+  assert.match(none.problems[0], /no llms\.txt/);
 });
