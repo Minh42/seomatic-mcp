@@ -3,7 +3,8 @@
  *
  * Two kinds of tools:
  *  - check_page (here) and check_indexability, check_crawler_access,
- *    check_sitemap, check_structured_data and check_llms_txt (local-tools.mjs)
+ *    check_sitemap, check_structured_data, check_llms_txt (local-tools.mjs),
+ *    check_hreflang, check_page_speed and check_on_page (page-tools.mjs)
  *    run on this machine with no key: no SEOmatic account, nothing sent to
  *    SEOmatic. check_page was called audit_page before 1.3.0; that name is
  *    still accepted by tools/call but no longer listed.
@@ -30,10 +31,12 @@ const DEFAULT_WAIT_S = 300;
 
 const INSTRUCTIONS =
   'SEOmatic: SEO and AI-search answers about the user\'s own website. ' +
-  'Six tools run locally with no account, each answering one question: check_page (a quick scored first look at one ' +
+  'Nine tools run locally with no account, each answering one question: check_page (a quick scored first look at one ' +
   'page), check_indexability (can Google index this URL, and exactly why not), check_crawler_access (which search and AI ' +
   'crawlers robots.txt lets read a path), check_sitemap (is the sitemap valid, are its URLs live and indexable), ' +
-  'check_structured_data (is the page\'s JSON-LD valid and complete) and check_llms_txt (is the site\'s llms.txt well formed). ' +
+  'check_structured_data (is the page\'s JSON-LD valid and complete), check_llms_txt (is the site\'s llms.txt well formed), ' +
+  'check_hreflang (are the language alternates correct and linked both ways), check_page_speed (what slows the page on ' +
+  'the server and in its HTML) and check_on_page (titles, headings, words, alt text, links and Open Graph of up to 10 pages). ' +
   'With SEOMATIC_API_KEY set, the SEOmatic tools for that key are listed too: real Google Search Console data, ' +
   'site audits, AI visibility, keyword and backlink research, and staged fixes. ' +
   'Numbers in answers must come from tool results. Nothing goes live on the user\'s site until they approve it. ' +
@@ -53,7 +56,9 @@ export const AUDIT_TOOL = {
     'but not scored. Each check is a presence test, kept shallow on purpose; every deeper question has its own tool: ' +
     'why one URL is not in Google (noindex, redirects, canonical, Googlebot rules) is check_indexability; per-path, ' +
     'per-crawler robots.txt verdicts are check_crawler_access; sitemap contents and dead listed URLs are check_sitemap; ' +
-    'JSON-LD validity and missing fields are check_structured_data; llms.txt format and links are check_llms_txt. ' +
+    'JSON-LD validity and missing fields are check_structured_data; llms.txt format and links are check_llms_txt; ' +
+    'language alternates are check_hreflang; load time and render-blocking files are check_page_speed; title and ' +
+    'description length, headings, word count, alt text and Open Graph for up to 10 pages are check_on_page. ' +
     'Pass any public page; the site files come from its origin. Each fetch times out after 15 seconds.',
   inputSchema: {
     type: 'object',

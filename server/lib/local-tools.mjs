@@ -7,6 +7,7 @@
 
 import { CRAWLERS, parseRobots, robotsVerdict, parseSitemap, metaRobots, hasNoindex, xRobotsNoindex } from './parse.mjs';
 import { readHead } from './checks.mjs';
+import { PAGE_TOOLS, makePageTools } from './page-tools.mjs';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_HOPS = 10;
@@ -200,7 +201,7 @@ export const STRUCTURED_DATA_TOOL = {
   name: 'check_structured_data',
   title: 'Is this page\'s JSON-LD valid and complete?',
   description:
-    'Reads every JSON-LD block (<script type="application/ld+json">) on one page, reports blocks that are not valid JSON, ' +
+    'Reads every JSON-LD block (script tags of type application/ld+json) on one page, reports blocks that are not valid JSON, ' +
     'lists each schema.org item by @type (following @graph and arrays), and names the properties Google needs for a rich ' +
     'result that the item lacks, for Article/BlogPosting/NewsArticle, Product, Organization, LocalBusiness, WebSite, ' +
     'BreadcrumbList, FAQPage, HowTo, Event, Recipe, SoftwareApplication, VideoObject, Review and Person. Other types are ' +
@@ -248,7 +249,7 @@ export const LLMS_TXT_TOOL = {
   title: 'Is this site\'s llms.txt well formed?',
   description:
     'Fetches a site\'s /llms.txt and checks it against the llmstxt.org format: plain text or Markdown (not an HTML page), ' +
-    'an H1 site name on the first line, a > summary line, ## sections, and Markdown links. It then fetches a sample of the ' +
+    'an H1 site name on the first line, a blockquote summary line, ## sections, and Markdown links. It then fetches a sample of the ' +
     'linked URLs and flags any that do not answer 200, and reports whether /llms-full.txt exists. Runs locally with no ' +
     'account. url is any page of the site (only its origin is used) or the llms.txt URL itself. sample sets how many links ' +
     'to fetch (0-20, default 5, spread over the list, fetched in parallel); each fetch times out after 15 seconds. ' +
@@ -294,7 +295,7 @@ export const LLMS_TXT_TOOL = {
   annotations: { title: 'Is this site\'s llms.txt well formed?', ...READ_ONLY },
 };
 
-export const LOCAL_TOOLS = [INDEXABILITY_TOOL, CRAWLER_TOOL, SITEMAP_TOOL, STRUCTURED_DATA_TOOL, LLMS_TXT_TOOL];
+export const LOCAL_TOOLS = [INDEXABILITY_TOOL, CRAWLER_TOOL, SITEMAP_TOOL, STRUCTURED_DATA_TOOL, LLMS_TXT_TOOL, ...PAGE_TOOLS];
 
 /**
  * Properties Google needs for a rich result, per schema.org type. An entry
@@ -769,7 +770,10 @@ export function makeLocalTools({ fetchImpl, ua, normalizeUrl }) {
     };
   }
 
+  const page = makePageTools({ get, getText, readCapped, normalizeUrl, discard, maxHops: MAX_HOPS });
+
   const toText = {
+    ...page.toText,
     check_indexability: r =>
       `${r.url}${r.final_url !== r.url ? ` -> ${r.final_url}` : ''}: ${r.indexable ? 'INDEXABLE' : 'NOT INDEXABLE'} (HTTP ${r.status})` +
       r.blockers.map(b => `\nBLOCKER: ${b}`).join('') +
@@ -797,6 +801,7 @@ export function makeLocalTools({ fetchImpl, ua, normalizeUrl }) {
   };
 
   const handlers = {
+    ...page.handlers,
     check_indexability: checkIndexability,
     check_crawler_access: checkCrawlerAccess,
     check_sitemap: checkSitemap,
