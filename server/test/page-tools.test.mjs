@@ -152,7 +152,7 @@ test('check_page_speed: redirects, timing, compression, render-blocking, asset c
   assert.match(text, /s\.css is served uncompressed/);
   assert.match(text, /s\.css has no long cache lifetime \(max-age=60\)/);
   assert.doesNotMatch(text, /a\.js/);
-  assert.match(r.content[0].text, /not Core Web Vitals/);
+  assert.match(r.content[0].text, /Lab check from this machine; set field_data: true for Core Web Vitals/);
 });
 
 test('check_page_speed: an unreachable page', async () => {

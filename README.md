@@ -611,8 +611,9 @@ dependencies (Node 18 or later):
 }
 ```
 
-- Without a key it offers nine tools that run on your computer. Nothing is
-  sent to SEOmatic.
+- Without a key it offers ten tools that run on your computer. Nothing is
+  sent to SEOmatic (only `check_page_speed` with `field_data: true` asks
+  Google's PageSpeed Insights API).
   - `check_page`: a quick scored first look. It fetches the page plus
     `robots.txt`, `sitemap.xml`, `llms.txt` and `security.txt`, and scores
     title, description, canonical, H1, structured data, robots.txt, AI search
@@ -620,7 +621,8 @@ dependencies (Node 18 or later):
     old name still works.)
   - `check_indexability`: can Google index this URL, and if not, why. It
     follows redirects hop by hop and checks the status, `X-Robots-Tag`, meta
-    robots, the robots.txt rule for Googlebot and the canonical.
+    robots, the robots.txt rule for Googlebot and the canonical. Pass `urls`
+    (up to 20) instead of `url` to check a list at once.
   - `check_crawler_access`: which search, AI search and AI training crawlers
     (Googlebot, OAI-SearchBot, Claude-SearchBot, PerplexityBot, GPTBot,
     ClaudeBot, Google-Extended and more) robots.txt lets read a path, and the
@@ -642,11 +644,17 @@ dependencies (Node 18 or later):
   - `check_page_speed`: time to first byte, total time, redirects, HTML size
     and compression, render-blocking scripts and stylesheets, images without
     dimensions or lazy loading, third-party script hosts, and the compression
-    and caching of the head assets. A lab check, not Core Web Vitals.
+    and caching of the head assets. With `field_data: true` it also returns
+    Core Web Vitals from real Chrome users (LCP, INP, CLS at p75) via
+    PageSpeed Insights; set `PAGESPEED_API_KEY` for a higher quota.
   - `check_on_page`: for 1 to 10 pages at once: title and description
     length, H1s and the heading outline, word count, images without alt,
     links, `lang`, canonical, Open Graph and Twitter card, plus duplicate
     titles and descriptions across the pages.
+  - `check_links`: crawls a site from one page (up to 100 URLs) and lists
+    broken internal links and the redirect map (old URL, status, target,
+    and the pages linking to it), flagging redirect chains. `external: true`
+    also checks up to 20 outbound links.
 - With `SEOMATIC_API_KEY` it also lists every SEOmatic tool your key may use,
   through the REST API (`GET /api/v1/tools`, `POST /api/v1/tools/{name}`).
   Each call carries an `Idempotency-Key`, so a retry never runs a tool twice,
@@ -732,7 +740,7 @@ https://seomatic.ai/developers/mcp
 | `claude/` | Claude plugin package (Claude Code, Cowork, plugin directory); the marketplace in `.claude-plugin/marketplace.json` points here; `claude/skills/` is built by `scripts/build-claude-plugin.sh` |
 | `chatgpt/` | ChatGPT plugin package (plugin directory ZIP upload): `plugin.json` with listing, review test cases and release notes, `mcp.json` with OAuth DCR, 7 skills written for the 19 one-action tools ChatGPT is served |
 | `plugins/dsh-seomatic/` | DeepSeek Harness bundle (npm `dsh-seomatic`) |
-| `server/` | Local stdio MCP server (`node server/index.mjs`): `check_page`, `check_indexability`, `check_crawler_access`, `check_sitemap`, `check_structured_data`, `check_llms_txt`, `check_hreflang`, `check_page_speed` and `check_on_page` with no account, plus the key's SEOmatic tools over the REST API; `server/lib/checks.mjs` is copied from the app's `cli/lib/checks.mjs` |
+| `server/` | Local stdio MCP server (`node server/index.mjs`): `check_page`, `check_indexability`, `check_crawler_access`, `check_sitemap`, `check_structured_data`, `check_llms_txt`, `check_hreflang`, `check_page_speed`, `check_on_page` and `check_links` with no account, plus the key's SEOmatic tools over the REST API; `server/lib/checks.mjs` is copied from the app's `cli/lib/checks.mjs` |
 | `server.json` | Copy of the Official MCP Registry entry (published from the app repo) |
 | `nanoclaw/add-seomatic-tool.md` | NanoClaw skill (copy to `.claude/skills/add-seomatic-tool/SKILL.md`) |
 | `grok-bot/`, `make-app/` | Grok Bot template; Make custom app source (Watch Events trigger with 15 events, Infrastructure plan), copied from the app repo's `integrations/make` |

@@ -1,8 +1,8 @@
 {
   "name": "seomatic-mcp-local",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
-  "description": "SEOmatic MCP server over stdio: nine local SEO and AI-search checks with no account, plus your SEOmatic tools (Search Console, audits, AI visibility) with an API key.",
+  "description": "SEOmatic MCP server over stdio: ten local SEO and AI-search checks with no account, plus your SEOmatic tools (Search Console, audits, AI visibility) with an API key.",
   "type": "module",
   "bin": {
     "seomatic-mcp": "index.mjs"

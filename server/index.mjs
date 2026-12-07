@@ -3,7 +3,7 @@
  * SEOmatic MCP server over stdio. Newline-delimited JSON-RPC 2.0 on
  * stdin/stdout; logs go to stderr only.
  *
- *   node server/index.mjs                      # nine local check_* tools, no account
+ *   node server/index.mjs                      # ten local check_* tools, no account
  *   SEOMATIC_API_KEY=smk_live_... node server/index.mjs   # + your SEOmatic tools
  */
 

@@ -1,13 +1,15 @@
 /**
  * Local tools that run on this machine with no SEOmatic account:
  * check_indexability, check_crawler_access, check_sitemap,
- * check_structured_data and check_llms_txt. (check_page lives in server.mjs.)
+ * check_structured_data and check_llms_txt, plus the page tools
+ * (page-tools.mjs) and check_links (link-tools.mjs). check_page lives in server.mjs.
  * They only read public URLs.
  */
 
 import { CRAWLERS, parseRobots, robotsVerdict, parseSitemap, metaRobots, hasNoindex, xRobotsNoindex } from './parse.mjs';
 import { readHead } from './checks.mjs';
 import { PAGE_TOOLS, makePageTools } from './page-tools.mjs';
+import { LINKS_TOOL, makeLinkTools } from './link-tools.mjs';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_HOPS = 10;
@@ -25,15 +27,23 @@ export const INDEXABILITY_TOOL = {
     '(a hint, not a block). Use it when a page is missing from Google, after a migration, or before asking Search Console why. ' +
     'It sees the HTML the server sends; content added later by JavaScript is not read. Pass the exact URL you care about, ' +
     'path and query included (a bare domain checks the home page); the answer is about where its redirects end. Each fetch ' +
-    'times out after 15 seconds. This is the only tool that judges indexing; it checks one URL per call. To run this same ' +
-    'check over many pages at once, call check_sitemap with indexability: true (it checks up to 20 listed URLs). For a ' +
-    'scored overview of a page use check_page; for robots.txt verdicts for crawlers other than Googlebot use check_crawler_access.',
+    'times out after 15 seconds. This is the only tool that judges indexing. Pass url for one URL, or urls for a list of ' +
+    'up to 20 (checked in parallel, robots.txt read once per site): the answer is then results, one per URL in the same ' +
+    'order, plus indexable_count. For the URLs listed in the XML sitemap, check_sitemap with indexability: true runs this ' +
+    'same test on a sample. For a scored overview of a page use check_page; for robots.txt verdicts for crawlers other ' +
+    'than Googlebot use check_crawler_access; for broken links and redirects across a site use check_links.',
   inputSchema: {
     type: 'object',
     properties: {
-      url: { type: 'string', description: 'The URL to check, e.g. https://example.com/blog/post. A bare domain is read as https://.' },
+      url: { type: 'string', description: 'One URL to check, e.g. https://example.com/blog/post. A bare domain is read as https://. Give url or urls, not both.' },
+      urls: {
+        type: 'array',
+        items: { type: 'string' },
+        minItems: 1,
+        maxItems: 20,
+        description: 'Instead of url: 1 to 20 URLs to check in one call, e.g. a list from Search Console or a migration sheet.',
+      },
     },
-    required: ['url'],
     additionalProperties: false,
   },
   outputSchema: {
@@ -56,8 +66,13 @@ export const INDEXABILITY_TOOL = {
       },
       canonical: { type: ['string', 'null'], description: 'The canonical URL the page declares, resolved.' },
       robots_rule: { type: ['string', 'null'], description: 'The robots.txt rule that applies to Googlebot, if any.' },
+      results: {
+        type: 'array',
+        items: { type: 'object' },
+        description: 'With urls: one result per URL, in order, each with the fields above (url, final_url, status, indexable, blockers, warnings, redirects, canonical, robots_rule). With url this is absent and the fields above are the answer.',
+      },
+      indexable_count: { type: 'integer', description: 'With urls: how many of them are indexable.' },
     },
-    required: ['url', 'final_url', 'status', 'indexable', 'blockers', 'warnings', 'redirects'],
   },
   annotations: { title: 'Can Google index this URL?', ...READ_ONLY },
 };
@@ -295,7 +310,7 @@ export const LLMS_TXT_TOOL = {
   annotations: { title: 'Is this site\'s llms.txt well formed?', ...READ_ONLY },
 };
 
-export const LOCAL_TOOLS = [INDEXABILITY_TOOL, CRAWLER_TOOL, SITEMAP_TOOL, STRUCTURED_DATA_TOOL, LLMS_TXT_TOOL, ...PAGE_TOOLS];
+export const LOCAL_TOOLS = [INDEXABILITY_TOOL, CRAWLER_TOOL, SITEMAP_TOOL, STRUCTURED_DATA_TOOL, LLMS_TXT_TOOL, ...PAGE_TOOLS, LINKS_TOOL];
 
 /**
  * Properties Google needs for a rich result, per schema.org type. An entry
@@ -396,7 +411,7 @@ export async function readCapped(res, maxBytes = MAX_BYTES) {
 
 const discard = res => res.body?.cancel?.()?.catch?.(() => {});
 
-export function makeLocalTools({ fetchImpl, ua, normalizeUrl }) {
+export function makeLocalTools({ fetchImpl, ua, normalizeUrl, env = {} }) {
   const get = (url, redirect = 'follow') =>
     fetchImpl(url, { redirect, signal: AbortSignal.timeout(TIMEOUT_MS), headers: { 'user-agent': ua } });
 
@@ -512,6 +527,20 @@ export function makeLocalTools({ fetchImpl, ua, normalizeUrl }) {
       canonical,
       robots_rule: robotsRule,
     };
+  }
+
+  async function checkIndexabilityTool(args) {
+    const hasUrl = args?.url !== undefined;
+    const hasList = args?.urls !== undefined;
+    if (hasUrl && hasList) return { error: 'Give url or urls, not both.' };
+    if (!hasList) return checkIndexability(args);
+    const list = args.urls;
+    if (!Array.isArray(list) || !list.length || list.length > 20) return { error: 'urls must be a list of 1 to 20 URLs, e.g. ["https://example.com/a"]' };
+    const badIdx = list.findIndex(u => !normalizeUrl(u));
+    if (badIdx >= 0) return { error: `urls[${badIdx}] must be an http(s) URL or a domain, e.g. https://example.com` };
+    const cache = new Map();
+    const results = await Promise.all(list.map(u => checkIndexability({ url: u }, cache)));
+    return { results, indexable_count: results.filter(r => r.indexable).length };
   }
 
   async function checkCrawlerAccess(args) {
@@ -770,12 +799,17 @@ export function makeLocalTools({ fetchImpl, ua, normalizeUrl }) {
     };
   }
 
-  const page = makePageTools({ get, getText, readCapped, normalizeUrl, discard, maxHops: MAX_HOPS });
+  const page = makePageTools({ get, getText, readCapped, normalizeUrl, discard, maxHops: MAX_HOPS, fetchImpl, ua, env });
+
+  const links = makeLinkTools({ get, readCapped, normalizeUrl, discard });
 
   const toText = {
     ...page.toText,
+    ...links.toText,
     check_indexability: r =>
-      `${r.url}${r.final_url !== r.url ? ` -> ${r.final_url}` : ''}: ${r.indexable ? 'INDEXABLE' : 'NOT INDEXABLE'} (HTTP ${r.status})` +
+      r.results
+        ? `${r.indexable_count}/${r.results.length} indexable\n` + r.results.map(x => toText.check_indexability(x)).join('\n')
+        : `${r.url}${r.final_url !== r.url ? ` -> ${r.final_url}` : ''}: ${r.indexable ? 'INDEXABLE' : 'NOT INDEXABLE'} (HTTP ${r.status})` +
       r.blockers.map(b => `\nBLOCKER: ${b}`).join('') +
       r.warnings.map(w => `\nWARNING: ${w}`).join(''),
     check_crawler_access: r =>
@@ -802,7 +836,8 @@ export function makeLocalTools({ fetchImpl, ua, normalizeUrl }) {
 
   const handlers = {
     ...page.handlers,
-    check_indexability: checkIndexability,
+    check_indexability: checkIndexabilityTool,
+    ...links.handlers,
     check_crawler_access: checkCrawlerAccess,
     check_sitemap: checkSitemap,
     check_structured_data: checkStructuredData,

@@ -34,7 +34,7 @@ test('without a key, only the local tools are listed and remote names are refuse
   let fetched = 0;
   const s = createServer({ env: {}, fetchImpl: async () => (fetched++, json(200, {})) });
   const r = await call(s, 'tools/list');
-  assert.deepEqual(r.result.tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'check_hreflang', 'check_page_speed', 'check_on_page']);
+  assert.deepEqual(r.result.tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'check_hreflang', 'check_page_speed', 'check_on_page', 'check_links']);
   assert.equal(fetched, 0);
   const c = await call(s, 'tools/call', { name: 'gsc_query', arguments: {} });
   assert.equal(c.error.code, -32602);
@@ -55,7 +55,7 @@ test('with a key, REST tools are mapped with readOnlyHint from acts', async () =
   };
   const s = createServer({ env: { SEOMATIC_API_KEY: 'smk_live_x' }, fetchImpl });
   const tools = (await call(s, 'tools/list')).result.tools;
-  assert.deepEqual(tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'check_hreflang', 'check_page_speed', 'check_on_page', 'gsc_query', 'publish_fix']);
+  assert.deepEqual(tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'check_hreflang', 'check_page_speed', 'check_on_page', 'check_links', 'gsc_query', 'publish_fix']);
   const gsc = tools.find(t => t.name === 'gsc_query');
   const pub = tools.find(t => t.name === 'publish_fix');
   assert.equal(gsc.inputSchema.type, 'object');
@@ -75,7 +75,7 @@ test('a failing tool list still offers the local tools and logs to stderr only',
     log: l => logs.push(l),
   });
   const tools = (await call(s, 'tools/list')).result.tools;
-  assert.deepEqual(tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'check_hreflang', 'check_page_speed', 'check_on_page']);
+  assert.deepEqual(tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'check_hreflang', 'check_page_speed', 'check_on_page', 'check_links']);
   assert.match(logs[0], /Invalid API key/);
 });
 
@@ -222,7 +222,7 @@ test('stdio: initialize, tools/list, a batch and a parse error over a real proce
   assert.equal(byId[1].result.serverInfo.name, 'seomatic');
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(byId[1].result.serverInfo.version, pkg.version);
-  assert.deepEqual(byId[2].result.tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'check_hreflang', 'check_page_speed', 'check_on_page']);
+  assert.deepEqual(byId[2].result.tools.map(t => t.name), ['check_page', 'check_indexability', 'check_crawler_access', 'check_sitemap', 'check_structured_data', 'check_llms_txt', 'check_hreflang', 'check_page_speed', 'check_on_page', 'check_links']);
   assert.equal(byId[null].error.code, -32700);
   const batch = lines.find(Array.isArray);
   assert.deepEqual(batch.map(b => b.id).sort(), [3, 4]);

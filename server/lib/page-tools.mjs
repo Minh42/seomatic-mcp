@@ -92,10 +92,13 @@ export const PAGE_SPEED_TOOL = {
     'width and height (layout shift), images below the first three without loading=lazy, a missing viewport meta tag, ' +
     'preconnect hints and the number of third-party script hosts. It then fetches a sample of the head scripts and ' +
     'stylesheets (up to sample, default 5, in parallel) and flags ones served uncompressed or without a long cache ' +
-    'lifetime. Runs locally with no account; each fetch times out after 15 seconds. This is a lab check of the server ' +
-    'and markup, not Core Web Vitals: LCP, INP and CLS need a real browser or Chrome UX Report field data, which this ' +
-    'tool does not have, and one timing from one place varies. Use it when a page feels slow, before and after a speed ' +
-    'fix, or to find the cheap wins. check_page only reports the response time.',
+    'lifetime. Runs locally with no account; each fetch times out after 15 seconds. On its own this is a lab check of ' +
+    'the server and markup from this machine, and one timing from one place varies. Set field_data: true to add Core ' +
+    'Web Vitals from real Chrome users (Chrome UX Report, the 28-day 75th percentile of LCP, INP, CLS, FCP and TTFB, ' +
+    'for the page or else its whole origin) plus the Lighthouse mobile performance score: this sends the URL to ' +
+    'Google\'s public PageSpeed Insights API (uses PAGESPEED_API_KEY when set, works without one at a low shared quota) ' +
+    'and can take up to 60 seconds; low-traffic sites have no field data. Use it when a page feels slow, before and ' +
+    'after a speed fix, or to find the cheap wins. check_page only reports the response time.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -106,6 +109,11 @@ export const PAGE_SPEED_TOOL = {
         maximum: 20,
         default: 5,
         description: 'How many head scripts and stylesheets to fetch and check (0-20, default 5).',
+      },
+      field_data: {
+        type: 'boolean',
+        default: false,
+        description: 'Also fetch Core Web Vitals field data and the Lighthouse score from Google PageSpeed Insights (sends the URL to Google; default false).',
       },
     },
     required: ['url'],
@@ -145,12 +153,27 @@ export const PAGE_SPEED_TOOL = {
           required: ['url', 'status', 'content_encoding', 'cache_control', 'ok'],
         },
       },
+      field_data: {
+        type: ['object', 'null'],
+        properties: {
+          scope: { type: ['string', 'null'], description: '"page" or "origin" (the whole site, when the page has too little traffic); null when Chrome has no data.' },
+          overall: { type: ['string', 'null'], description: 'FAST, AVERAGE or SLOW as Google rates the page.' },
+          lcp_ms: { type: ['integer', 'null'], description: 'Largest Contentful Paint, p75 (good at 2500 ms or less).' },
+          inp_ms: { type: ['integer', 'null'], description: 'Interaction to Next Paint, p75 (good at 200 ms or less).' },
+          cls: { type: ['number', 'null'], description: 'Cumulative Layout Shift, p75 (good at 0.1 or less).' },
+          fcp_ms: { type: ['integer', 'null'] },
+          ttfb_ms: { type: ['integer', 'null'] },
+          lab_performance_score: { type: ['integer', 'null'], description: 'Lighthouse mobile performance score, 0-100.' },
+          error: { type: ['string', 'null'], description: 'Why the data could not be fetched.' },
+        },
+        description: 'Only with field_data: true; otherwise null.',
+      },
       problems: { type: 'array', items: { type: 'string' } },
     },
     required: [
       'url', 'final_url', 'status', 'redirects', 'ttfb_ms', 'total_ms', 'html_bytes', 'content_encoding', 'cache_control',
       'viewport', 'render_blocking_scripts', 'head_stylesheets', 'images', 'images_without_dimensions', 'images_not_lazy',
-      'third_party_script_hosts', 'preconnects', 'assets', 'problems',
+      'third_party_script_hosts', 'preconnects', 'assets', 'field_data', 'problems',
     ],
   },
   annotations: { title: 'What slows this page down on the server and in its HTML?', ...READ_ONLY },
@@ -491,7 +514,64 @@ const sampleOf = (args, dflt) => Math.max(0, Math.min(20, Number.isInteger(args.
 
 // ---------- handlers ----------
 
-export function makePageTools({ get, getText, readCapped, normalizeUrl, discard, maxHops = 10, now = () => Date.now() }) {
+/** Core Web Vitals from a PageSpeed Insights v5 response. */
+export function fieldFromPsi(json) {
+  const pick = (exp, key) => {
+    const v = exp?.metrics?.[key]?.percentile;
+    return Number.isFinite(v) ? v : null;
+  };
+  const page = json?.loadingExperience;
+  const origin = json?.originLoadingExperience;
+  const hasMetrics = exp => exp && exp.metrics && Object.keys(exp.metrics).length > 0;
+  let exp = null;
+  let scope = null;
+  if (hasMetrics(page) && !page.origin_fallback) {
+    exp = page;
+    scope = 'page';
+  } else if (hasMetrics(origin) || hasMetrics(page)) {
+    exp = hasMetrics(origin) ? origin : page;
+    scope = 'origin';
+  }
+  const cls = pick(exp, 'CUMULATIVE_LAYOUT_SHIFT_SCORE');
+  const score = json?.lighthouseResult?.categories?.performance?.score;
+  return {
+    scope,
+    overall: exp?.overall_category || null,
+    lcp_ms: pick(exp, 'LARGEST_CONTENTFUL_PAINT_MS'),
+    inp_ms: pick(exp, 'INTERACTION_TO_NEXT_PAINT'),
+    cls: cls === null ? null : cls / 100,
+    fcp_ms: pick(exp, 'FIRST_CONTENTFUL_PAINT_MS'),
+    ttfb_ms: pick(exp, 'EXPERIMENTAL_TIME_TO_FIRST_BYTE'),
+    lab_performance_score: Number.isFinite(score) ? Math.round(score * 100) : null,
+    error: null,
+  };
+}
+
+const PSI = 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed';
+
+export function makePageTools({ get, getText, readCapped, normalizeUrl, discard, maxHops = 10, now = () => Date.now(), fetchImpl, ua, env = {} }) {
+  const emptyField = error => ({
+    scope: null, overall: null, lcp_ms: null, inp_ms: null, cls: null, fcp_ms: null, ttfb_ms: null, lab_performance_score: null, error,
+  });
+
+  async function fieldData(pageUrl) {
+    if (!fetchImpl) return emptyField('No HTTP client available.');
+    const q = new URLSearchParams({ url: pageUrl, strategy: 'mobile', category: 'performance' });
+    const key = (env.PAGESPEED_API_KEY || '').trim();
+    if (key) q.set('key', key);
+    try {
+      const res = await fetchImpl(`${PSI}?${q}`, { signal: AbortSignal.timeout(60_000), headers: { 'user-agent': ua || 'seomatic-mcp-local' } });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = json?.error?.message ? String(json.error.message).slice(0, 200) : `HTTP ${res.status}`;
+        return emptyField(res.status === 429 ? `PageSpeed Insights quota reached (${msg}); set PAGESPEED_API_KEY or try later.` : `PageSpeed Insights error: ${msg}`);
+      }
+      return fieldFromPsi(json);
+    } catch (e) {
+      return emptyField(e?.name === 'TimeoutError' ? 'PageSpeed Insights did not answer within 60 seconds.' : 'Could not reach PageSpeed Insights.');
+    }
+  }
+
   async function checkHreflang(args) {
     const target = normalizeUrl(args?.url);
     if (!target) return { error: BAD_URL };
@@ -680,6 +760,18 @@ export function makePageTools({ get, getText, readCapped, normalizeUrl, discard,
       delete a.compressed;
       delete a.longCache;
     }
+    let field = null;
+    if (args.field_data === true && res) {
+      field = await fieldData(current.href);
+      if (field.error) problems.push(`Field data: ${field.error}`);
+      else if (!field.scope) problems.push('Chrome UX Report has no field data for this page or site (too little traffic); judge by the lab numbers.');
+      else {
+        const where = field.scope === 'origin' ? ' (whole site; the page alone has too little traffic)' : '';
+        if (field.lcp_ms !== null && field.lcp_ms > 2500) problems.push(`Real users wait ${field.lcp_ms} ms for the largest content (LCP p75${where}); good is 2500 ms or less.`);
+        if (field.inp_ms !== null && field.inp_ms > 200) problems.push(`Interactions take ${field.inp_ms} ms to respond (INP p75${where}); good is 200 ms or less.`);
+        if (field.cls !== null && field.cls > 0.1) problems.push(`Layout shift is ${field.cls} (CLS p75${where}); good is 0.1 or less.`);
+      }
+    }
     return {
       url: target.href,
       final_url: current.href,
@@ -692,6 +784,7 @@ export function makePageTools({ get, getText, readCapped, normalizeUrl, discard,
       cache_control: cache,
       ...facts,
       assets,
+      field_data: field,
       problems,
     };
   }
@@ -750,7 +843,13 @@ export function makePageTools({ get, getText, readCapped, normalizeUrl, discard,
       `\n${r.render_blocking_scripts.length} render-blocking script(s), ${r.head_stylesheets.length} head stylesheet(s), ${r.images} image(s), ` +
       `${r.third_party_script_hosts.length} third-party script host(s)` +
       (r.assets.length ? `\nAssets: ${r.assets.filter(a => a.ok).length}/${r.assets.length} compressed and long-cached` : '') +
-      '\nLab check from this machine, not Core Web Vitals field data.' +
+      (r.field_data && r.field_data.scope
+        ? `\nCore Web Vitals (real Chrome users, p75, ${r.field_data.scope}): LCP ${r.field_data.lcp_ms ?? '-'} ms, INP ${r.field_data.inp_ms ?? '-'} ms, ` +
+          `CLS ${r.field_data.cls ?? '-'}, overall ${r.field_data.overall || '-'}` +
+          (r.field_data.lab_performance_score !== null ? `; Lighthouse mobile ${r.field_data.lab_performance_score}/100` : '')
+        : r.field_data
+          ? `\nNo Core Web Vitals field data${r.field_data.lab_performance_score !== null ? `; Lighthouse mobile ${r.field_data.lab_performance_score}/100` : ''}.`
+          : '\nLab check from this machine; set field_data: true for Core Web Vitals from real users.') +
       (r.problems.length ? r.problems.map(p => `\nPROBLEM: ${p}`).join('') : '\nNo problems found.'),
     check_on_page: r =>
       r.pages

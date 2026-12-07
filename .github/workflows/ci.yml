@@ -37,3 +37,4 @@ jobs:
           grep -q '"check_hreflang"' out.jsonl
           grep -q '"check_page_speed"' out.jsonl
           grep -q '"check_on_page"' out.jsonl
+          grep -q '"check_links"' out.jsonl
