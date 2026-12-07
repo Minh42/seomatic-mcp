@@ -658,7 +658,7 @@ export function makeLocalTools({ fetchImpl, ua, normalizeUrl }) {
     if (r.status !== 200) problems.push(`The page answered HTTP ${r.status || 'nothing'}; Google reads structured data only on 200 pages.`);
     const blocks = r.status === 200 ? jsonLdBlocks(r.text) : [];
     blocks.forEach((raw, i) => {
-      const body = raw.trim().replace(/^<!--/, '').replace(/-->$/, '').replace(/^\/\/\s*<!\[CDATA\[/, '').replace(/\/\/\s*\]\]>$/, '').trim();
+      const body = raw.trim().replace(/^<!--/, '').replace(/--!?>$/, '').replace(/^\/\/\s*<!\[CDATA\[/, '').replace(/\/\/\s*\]\]>$/, '').trim();
       let parsed;
       try {
         parsed = JSON.parse(body);

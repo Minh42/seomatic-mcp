@@ -309,6 +309,20 @@ test('structured data helpers: blocks, @graph, needed fields, one-of fields', ()
   assert.deepEqual(missingFields(schemaItems(JSON.parse(blocks[1]))[0]), { types: ['Thing'], checked: false, missing: [] });
 });
 
+test('check_structured_data reads JSON-LD wrapped in an HTML comment, closed with --> or --!>', async () => {
+  const { fetchImpl } = site({
+    'https://x.com/': [
+      200,
+      '<script type="application/ld+json"><!--{"@type":"WebSite","name":"X","url":"https://x.com"}--></script>' +
+        '<script type="application/ld+json"><!--{"@type":"Person","name":"P"}--!></script>',
+      html,
+    ],
+  });
+  const sc = (await call(createServer({ fetchImpl }), 'check_structured_data', { url: 'x.com' })).result.structuredContent;
+  assert.equal(sc.invalid_blocks, 0);
+  assert.deepEqual(sc.items.map(i => i.types[0]), ['WebSite', 'Person']);
+});
+
 test('check_structured_data reports invalid JSON, missing fields and pages with none', async () => {
   const { fetchImpl } = site({
     'https://x.com/a': [
