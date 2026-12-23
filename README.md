@@ -4,6 +4,8 @@
 
 # SEOmatic MCP Server (Search Console + Site Fixes)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-minh42-seomatic-mcp-70a429fc/badge.svg)](https://www.tensorblock.co/mcp/servers/github-minh42-seomatic-mcp-70a429fc)
+
 SEO agent for your own website, in the AI agent you already use. Ask about
 your real Google Search Console data, audit your pages, check how ChatGPT,
 Claude, Perplexity and Google AI Overviews describe you, research keywords and
